@@ -1,6 +1,6 @@
 """월간 랭킹 아카이브 상품의 정가 수집 Tool.
 
-랭킹 아카이브에는 가격이 없어서, 상품 상세 데이터(goods-detail.musinsa.com)의 정가(goodsPrice.normalPrice)를
+랭킹 아카이브에는 가격이 없어서, 상품 페이지(www.musinsa.com/products/번호, 2026-11-18 전엔 상세 API)의 정가(goodsPrice.normalPrice)를
 상품마다 한 번씩 받아 data/archive_prices.json에 쌓는다. (2026-09-29 사장님 요청: 순위 찾아보기에 정가)
 
 - 기준: **조회한 날의 정가** (지난 달 당시 가격은 무신사가 제공하지 않음). 받은 날짜를 함께 적는다.
@@ -21,11 +21,10 @@ import json
 import sys
 import time
 
-from common import ROOT, BlockedError, get_json, today_kst
+from common import ROOT, BlockedError, get_product_page, today_kst
 
 ARCHIVE_DIR = ROOT / "data" / "archive_monthly"
 PRICES_PATH = ROOT / "data" / "archive_prices.json"
-DETAIL_URL = "https://goods-detail.musinsa.com/api2/goods/{id}"
 REQUEST_INTERVAL_SEC = 1.5
 SAVE_EVERY = 50
 
@@ -62,7 +61,7 @@ def seed_from_history(prices: dict, wanted: set[str]) -> int:
 
 
 def fetch_normal_price(pid: str) -> int | None:
-    data = get_json(DETAIL_URL.format(id=pid), allow_404=True)
+    data = get_product_page(pid).get("Detail")  # 2026-11-18부터 상세 API가 막혀 상품 페이지에서 읽음
     price = (((data or {}).get("data") or {}).get("goodsPrice") or {}).get("normalPrice")
     return int(price) if isinstance(price, (int, float)) and price > 0 else None
 

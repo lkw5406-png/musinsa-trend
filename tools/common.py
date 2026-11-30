@@ -1,6 +1,8 @@
 """여러 Tool이 같이 쓰는 경로, 날짜, .env 읽기, 무신사 데이터 요청."""
 import json
 import os
+import re
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -60,6 +62,51 @@ def get_json(url: str, allow_404: bool = False) -> dict | None:
                 raise
         time.sleep(30)
     raise RuntimeError("unreachable")
+
+
+PRODUCT_PAGE_URL = "https://www.musinsa.com/products/{id}"
+_NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
+
+
+def get_product_page(product_id: str) -> dict:
+    """무신사 상품 페이지(www.musinsa.com/products/번호)에 들어 있는 데이터.
+    {"Detail": 상세 API와 같은 응답, "Options": 옵션 API와 같은 응답} 식으로 돌려준다 (없는 건 빠짐).
+
+    2026-11-18부터 goods-detail.musinsa.com(상세 API)이 우리 요청을 막아서(Cloudflare 403, 이 PC·GitHub 모두)
+    같은 데이터가 담긴 일반 상품 페이지에서 읽는다. 소재 고시·실측표는 페이지에 없어서 여기서는 못 받는다.
+    페이지는 파이썬 기본 요청(urllib)으로는 403, curl로는 열려서 curl로 받는다 (이름은 그대로 USER_AGENT)."""
+    url = PRODUCT_PAGE_URL.format(id=product_id)
+    for attempt in (1, 2):
+        proc = subprocess.run(
+            ["curl", "-s", "-L", "--max-time", "30", "-A", USER_AGENT, "-w", "\n%{http_code}", url],
+            capture_output=True)
+        body, _, code = proc.stdout.rpartition(b"\n")
+        code = code.decode().strip()
+        if proc.returncode == 0 and code == "200":
+            html = body.decode("utf-8", errors="replace")
+            break
+        if code in ("401", "403", "429"):
+            raise BlockedError(f"HTTP {code} — 무신사가 요청을 거부함: {url}")
+        if code == "404":
+            return {}
+        if attempt == 2:
+            raise RuntimeError(f"상품 페이지 요청 실패 (curl {proc.returncode}, HTTP {code}): {url}")
+        time.sleep(30)
+    m = _NEXT_DATA.search(html)
+    if not m:
+        if "Attention Required" in html or "cf-error" in html:
+            raise BlockedError(f"Cloudflare 차단 화면 — 무신사가 요청을 거부함: {url}")
+        return {}
+    queries = (((json.loads(m.group(1)).get("props") or {}).get("pageProps") or {})
+               .get("dehydratedState") or {}).get("queries") or []
+    out = {}
+    for q in queries:
+        key = q.get("queryKey") or []
+        data = (q.get("state") or {}).get("data")
+        # ['Detail', 번호] / ['Options', 번호] 만 (['Detail', 'LoginStatus'] 같은 건 제외)
+        if len(key) >= 2 and str(key[1]) == str(product_id) and isinstance(data, dict):
+            out.setdefault(key[0], data)
+    return out
 
 
 def today_kst() -> str:

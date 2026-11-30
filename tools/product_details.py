@@ -1,7 +1,13 @@
 """상품 상세정보 수집 Tool.
 
-무신사 상품 상세 데이터(goods-detail.musinsa.com)에서 판매자가 입력한 정보를 가져와
+무신사 상품 페이지(www.musinsa.com/products/번호)에서 판매자가 입력한 정보를 가져와
 data/product_details.json에 저장한다. 한 번 가져온 상품은 다시 요청하지 않는다.
+
+2026-11-18부터 상세 API(goods-detail.musinsa.com)가 Cloudflare 403으로 막힘(이 PC·GitHub 모두, 브라우저 이름으로도 막힘)
+→ 기본 정보·색상 옵션은 상품 페이지에 같은 데이터가 들어 있어 거기서 읽는다(2026-11-30).
+  소재 고시(제품 소재)·실측 사이즈표는 상세 API에만 있어서, 막혀 있으면 그 칸만 비워 두고 넘어간다
+  (실행마다 1번만 시도, 막혔으면 그 실행에서는 다시 요청 안 함). 풀리면 다음 실행 때 빠진 칸을 자동으로 채운다.
+  빈 동안 원단·핏·기장은 classify_attributes.py가 상품명·설명·사진 판독으로 대신 판단한다.
 
 가져오는 것
 - 핏(스키니/슬림/레귤러/루즈/오버사이즈), 두께, 신축성, 비침, 촉감, 계절
@@ -23,11 +29,11 @@ import sys
 import time
 from html import unescape
 
-from common import DETAILS_PATH, PERIODS, TMP_DIR, BlockedError, get_json, history_path, today_kst
+from common import DETAILS_PATH, PERIODS, TMP_DIR, BlockedError, get_json, get_product_page, history_path, today_kst
 
 DETAIL_URL = "https://goods-detail.musinsa.com/api2/goods/{id}"
 SIZE_URL = DETAIL_URL + "/actual-size"
-OPTIONS_URL = DETAIL_URL + "/options"
+ESSENTIAL_URL = DETAIL_URL + "/essential"
 COLOR_OPTION_NAMES = {"c", "color", "colour", "컬러", "색상", "색깔", "칼라"}
 REQUEST_INTERVAL_SEC = 2
 SAVE_EVERY = 25
@@ -116,10 +122,30 @@ def is_clothing(detail: dict | None) -> bool:
     return category1(detail) in CLOTHING_CODES
 
 
-def fetch_size(product_id: str) -> dict:
-    """실측 사이즈표에서 가운데 사이즈 하나의 치수만 저장. 사이즈표가 없으면 {} (다시 요청하지 않게)."""
-    res = get_json(SIZE_URL.format(id=product_id), allow_404=True)
+_api_blocked = False  # 이번 실행에서 상세 API가 막힌 걸 확인했으면 True (다시 요청하지 않음)
+
+
+def _api_json(url: str) -> dict | None | bool:
+    """상세 API 요청. 막혀 있으면 False (그 칸은 비워 두고 다음에 다시), 없는 상품이면 None."""
+    global _api_blocked
+    if _api_blocked:
+        return False
+    try:
+        res = get_json(url, allow_404=True)
+    except BlockedError as e:
+        _api_blocked = True
+        print(f"  상세 API가 막혀 있어 소재 고시·실측표는 이번 실행에서 건너뜀 ({e})", flush=True)
+        return False
     time.sleep(REQUEST_INTERVAL_SEC)
+    return res
+
+
+def fetch_size(product_id: str) -> dict | None:
+    """실측 사이즈표에서 가운데 사이즈 하나의 치수만 저장. 사이즈표가 없으면 {} (다시 요청하지 않게).
+    상세 API가 막혀 못 받았으면 None (칸을 비워 두고 다음 실행에 다시)."""
+    res = _api_json(SIZE_URL.format(id=product_id))
+    if res is False:
+        return None
     data = (res or {}).get("data") or {}
     sizes = [s for s in data.get("sizes") or [] if s.get("items")]
     if not sizes:
@@ -132,12 +158,26 @@ def fetch_size(product_id: str) -> dict:
     return out
 
 
-def fetch_colors(product_id: str) -> list[str]:
+def fetch_material(product_id: str) -> str | None:
+    """상품정보제공고시의 '제품 소재' 글. 없으면 ''. 상세 API가 막혀 못 받았으면 None."""
+    res = _api_json(ESSENTIAL_URL.format(id=product_id))
+    if res is False:
+        return None
+    for e in ((res or {}).get("data") or {}).get("essentials") or []:
+        if e.get("name") == "제품 소재":
+            return clean_text(e.get("value", ""))
+    return ""
+
+
+def set_material(out: dict, material_raw: str) -> None:
+    out["material_raw"] = material_raw[:200]
+    out["main_fiber"], out["main_fiber_pct"] = main_fiber(material_raw)
+
+
+def parse_colors(options: dict | None) -> list[str]:
     """판매 옵션 중 색상 옵션의 값 이름들 (예: ['블랙', '브라운', '오트밀']). 없으면 [] (다시 요청하지 않게)."""
-    res = get_json(OPTIONS_URL.format(id=product_id), allow_404=True)
-    time.sleep(REQUEST_INTERVAL_SEC)
     colors = []
-    for opt in ((res or {}).get("data") or {}).get("basic") or []:
+    for opt in ((options or {}).get("data") or {}).get("basic") or []:
         name = str(opt.get("name") or "").strip().lower()
         if opt.get("displayType") != "COLOR_CHIP" and name not in COLOR_OPTION_NAMES:
             continue
@@ -147,9 +187,15 @@ def fetch_colors(product_id: str) -> list[str]:
     return colors[:20]
 
 
-def fetch_detail(product_id: str) -> dict:
-    goods = get_json(DETAIL_URL.format(id=product_id), allow_404=True)
+def fetch_page(product_id: str) -> dict:
+    page = get_product_page(product_id)
     time.sleep(REQUEST_INTERVAL_SEC)
+    return page
+
+
+def fetch_detail(product_id: str) -> dict:
+    page = fetch_page(product_id)
+    goods = page.get("Detail")
     if not goods or not goods.get("data"):
         return {"missing": True}
 
@@ -165,36 +211,42 @@ def fetch_detail(product_id: str) -> dict:
     if out["category1_code"] not in CLOTHING_CODES:
         return out  # 신발·가방·뷰티 등: 의류인지 가리는 데만 쓰므로 여기까지 (요청 1번)
 
-    essential = get_json(DETAIL_URL.format(id=product_id) + "/essential", allow_404=True)
-    time.sleep(REQUEST_INTERVAL_SEC)
     out["desc"] = clean_text(" ".join(d.get(k) or "" for k in ("headDesc", "goodsContents", "mdOpinion")))[:DESC_CHARS]
     out["name_eng"] = d.get("goodsNmEng") or ""
     for m in (d.get("goodsMaterial") or {}).get("materials") or []:
         key = MATERIAL_FIELDS.get(m.get("name"))
         if key:
             out[key] = [i["name"].replace("|", "") for i in m.get("items") or [] if i.get("isSelected")]
-
-    material_raw = ""
-    for e in ((essential or {}).get("data") or {}).get("essentials") or []:
-        if e.get("name") == "제품 소재":
-            material_raw = clean_text(e.get("value", ""))
-    out["material_raw"] = material_raw[:200]
-    out["main_fiber"], out["main_fiber_pct"] = main_fiber(material_raw)
-    out["size"] = fetch_size(product_id)
-    out["colors"] = fetch_colors(product_id)
+    out["colors"] = parse_colors(page.get("Options"))
+    fetch_extras(product_id, out)  # 소재 고시·실측표 (상세 API가 막혀 있으면 빈칸으로 남음)
     return out
 
 
 def missing_extras(info: dict) -> list[str]:
-    """기존 의류 상세정보에 빠진 추가 정보 ('size' 사이즈표, 'colors' 색상 옵션)."""
+    """의류 상세정보에 빠진 추가 정보 ('size' 사이즈표, 'colors' 색상 옵션, 'material_raw' 소재 고시)."""
     if not is_clothing(info):
         return []
-    return [k for k in ("size", "colors") if k not in info]
+    return [k for k in ("size", "colors", "material_raw") if k not in info]
 
 
 def fetch_extras(product_id: str, info: dict) -> None:
     for key in missing_extras(info):
-        info[key] = fetch_size(product_id) if key == "size" else fetch_colors(product_id)
+        if key == "colors":
+            info["colors"] = parse_colors(fetch_page(product_id).get("Options"))
+        elif key == "size":
+            size = fetch_size(product_id)
+            if size is not None:
+                info["size"] = size
+        else:
+            material = fetch_material(product_id)
+            if material is not None:
+                set_material(info, material)
+
+
+def needs_request(info: dict) -> bool:
+    """빠진 칸을 채우려면 실제 요청이 필요한지 (상세 API가 막힌 실행에서는 색상만 남았을 때만)."""
+    keys = missing_extras(info)
+    return "colors" in keys or (bool(keys) and not _api_blocked)
 
 
 def load_details() -> dict:
@@ -263,13 +315,15 @@ def _update_details(date: str, limit: int | None, period: str = "daily") -> int:
             size_todo.append(pid)
     if limit:
         todo, size_todo = todo[:limit], size_todo[:limit]
-    print(f"상세정보: 새 상품 {len(todo)}개, 사이즈표·색상만 {len(size_todo)}개 (이미 있음 {len(details)}개)", flush=True)
+    print(f"상세정보: 새 상품 {len(todo)}개, 사이즈표·색상·소재만 {len(size_todo)}개 (이미 있음 {len(details)}개)", flush=True)
 
     done = 0
     total = len(todo) + len(size_todo)
     try:
         for pid in todo + size_todo:
             if pid in details:
+                if not needs_request(details[pid]):
+                    continue  # 상세 API가 막혀 채울 수 없음 → 다음 실행에
                 fetch_extras(pid, details[pid])
             else:
                 info = fetch_detail(pid)
