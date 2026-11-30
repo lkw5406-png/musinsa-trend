@@ -31,7 +31,7 @@ SCOPE_TEXT = {
 }
 PERIOD_DIRS = {"daily": "", "weekly": "weekly/", "monthly": "monthly/"}  # docs/ 아래 기간별 폴더
 # 지금 만드는 리포트의 비교 말 (render()가 기간에 맞게 바꿈): 일간 어제/내일, 주간 지난주/다음 주, 월간 지난달/다음 달
-WORD = {"prev": "어제", "next": "내일", "span": "최근 1일"}
+WORD = {"prev": "어제", "next": "내일", "span": "최근 1일", "gap": False}  # gap: 수집 공백 뒤 다른 날과 비교 중
 
 CSS = """
 :root {
@@ -78,6 +78,15 @@ header p { margin: 0; color: var(--ink-2); max-width: 76ch; }
 .datepick select { font: inherit; font-size: 16px; font-weight: 600; color: var(--ink); background: var(--surface);
   border: 1px solid var(--axis); border-radius: 10px; min-height: 44px; padding: 0 12px; min-width: 170px; }
 .note { font-size: 14px; line-height: 1.65; color: var(--muted); margin-top: 8px; max-width: 80ch; }
+.srcbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; font-size: 13px; color: var(--ink-2); }
+.srcbar-t { font-weight: 700; }
+.srcbar-b { display: inline-flex; width: 140px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--border); }
+.srcbar-b i { display: block; height: 100%; }
+.srcbar-l { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
+.srcbar-l span { display: inline-flex; align-items: center; gap: 5px; }
+.srcbar-l i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+.srcbar .s-own { background: var(--bar); } .srcbar .s-sibling { background: #7fb2ee; } .srcbar .s-none { background: #c9a227; }
+.guess { color: var(--ink-2); font-weight: 600; border-bottom: 1px dotted currentColor; cursor: help; }
 /* 상단 바: 성별 전환 + 목적별 탭 (스크롤해도 위에 붙어 있음) */
 .topbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--page);
   margin: 22px 0 18px; padding: 10px 0; display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
@@ -520,6 +529,8 @@ def share_chart(title: str, group: dict, trend_label: str, has_trend: bool) -> s
 def why_html(why: dict | None) -> str:
     """순위가 오른 이유 한 칸: 원인 종류 칩 + 확인/추정 + 설명 + 출처 링크."""
     if not why:
+        if WORD["gap"]:
+            return "<div class='why none'>수집 기록이 빈 기간을 건너뛴 비교라 원인 조사는 하지 않았어요.</div>"
         return "<div class='why none'>아직 원인 조사 전이에요. 매일 오전 조사가 끝나면 채워져요.</div>"
     tags = "".join(f"<span class='tag'>{e(c)}</span>" for c in why["causes"])
     ok = why["confidence"] == "확인"
@@ -761,7 +772,8 @@ def brief_lines(g: dict) -> str:
                 why = (f"{e(w.get('summary') or ' · '.join(w['causes']))} "
                        f"<span class='conf{' ok' if ok else ''}'>{e(w['confidence'])}</span>")
             else:
-                why = "<span class='bf-wait'>원인 조사 전 (오전 중 채워져요)</span>"
+                why = ("<span class='bf-wait'>기록 공백 뒤 비교라 원인 조사는 안 했어요</span>" if WORD["gap"]
+                       else "<span class='bf-wait'>원인 조사 전 (오전 중 채워져요)</span>")
             cards.append(_bf_product(
                 m, f"<b class='up-t'>▲{m['change']}</b><span>{m['prev_rank']}위 → {m['rank']}위</span>",
                 f"<div class='bf-why'>{why}</div>"))
@@ -823,6 +835,8 @@ def item_rank_table(types: list[dict], has_yesterday: bool) -> str:
 def item_card(p: dict, max_share: float) -> str:
     dod = f" · {WORD['prev']} 대비 {change_html(p['dod_pp'])}%p" if p.get("dod_pp") is not None else ""
     median = f" · 중간 가격 {won(p['median_price'])}" if p.get("median_price") else ""
+    guessed = (f" · <span class='guess' title='무신사 상세정보 없이 상품명·사진으로 분류한 새 상품'>상품명·사진 기준 {p['guessed']}개</span>"
+               if p.get("guessed") else "")
     gallery = "".join(
         f"<a href='{e(t['product_url'])}' target='_blank' rel='noopener' title='{e(t['brand'])} {e(t['product_name'])}'>"
         f"<img src='{e(t['image_url'])}' alt='' loading='lazy' referrerpolicy='no-referrer'></a>"
@@ -831,7 +845,7 @@ def item_card(p: dict, max_share: float) -> str:
         f"<div class='arow'><span class='al'>{e(label)}<small>파악 {p['groups'][key]['coverage']}%</small></span>"
         f"{chips_html(key, p['groups'][key])}</div>" for key, label in PROFILE_ROWS if key in p["groups"])
     return (f"<div class='tcard'><div class='tt'><h4>{e(p['name'])}</h4>"
-            f"<div class='ts'>{p['count']}개 · 인기 비중 {p['share']:.0f}%{median} · 최고 전체 {p['best_rank']}위{dod}</div></div>"
+            f"<div class='ts'>{p['count']}개 · 인기 비중 {p['share']:.0f}%{median} · 최고 전체 {p['best_rank']}위{dod}{guessed}</div></div>"
             f"<div class='share-meter' title='인기 비중'><span style='width:{100 * p['share'] / max_share:.0f}%'></span></div>"
             f"<div class='gallery'>{gallery}</div>{rows}</div>")
 
@@ -965,7 +979,8 @@ def gender_panels(gi: int, gender: str, g: dict, has_yesterday: bool) -> str:
     <h2><span class="pill">스펙</span>아이템별 스펙</h2>
     <p class="sub">카테고리를 눌러 바꿔 보세요. 사진은 그 아이템에서 잘 팔리는 순서예요.</p>
     <details class="sub-more"><summary>칩 숫자 보는 법</summary>
-    <p>칩의 %는 그 아이템 중 해당 속성의 인기 비중이에요(파악된 상품 기준). 실루엣·기장은 팬츠류만 보여 줘요.</p></details>
+    <p>칩의 %는 그 아이템 중 해당 속성의 인기 비중이에요(파악된 상품 기준). 실루엣·기장은 팬츠류만 보여 줘요.</p>
+    <p>'상품명·사진 기준 n개'는 무신사 상세정보(판매자 입력 핏·소재·실측)를 받지 못한 새 상품 수예요. 이 상품들은 상품명과 사진 판독으로 분류해서, 아이템 종류·소재가 일부 다를 수 있어요.</p></details>
     {design_section(gi, types)}
   </section>
   <section class="card">
@@ -1007,11 +1022,44 @@ def gender_panels(gi: int, gender: str, g: dict, has_yesterday: bool) -> str:
         for n, (key, _) in enumerate(PURPOSES))
 
 
+def _md(day: str) -> str:
+    return f"{int(day[5:7])}/{int(day[8:])}"
+
+
+def gap_note(a: dict, period: str) -> str:
+    """수집 공백 뒤 다른 날과 비교할 때 맨 위 안내 (예: 11/18~11/29 무신사 차단)."""
+    from datetime import date as Date, timedelta
+    cmp, today = Date.fromisoformat(a["compare_date"]), Date.fromisoformat(a["date"])
+    if period == "daily":
+        start, end = cmp + timedelta(days=1), today - timedelta(days=1)
+        span = _md(start.isoformat()) + ("" if start == end else f"~{_md(end.isoformat())}")
+        return f"{span} 수집 기록이 없어서 그 전 가장 가까운 {_md(a['compare_date'])} 기록과 비교했어요({a['compare_gap_days']}일 차이)."
+    return (f"{PERIODS[period][3]} 기록이 없어서 그 전 가장 가까운 {_md(a['compare_date'])} 기록과 "
+            f"비교했어요({a['compare_gap_days']}일 차이).")
+
+
+def source_strip(a: dict) -> str:
+    """상품 정보 출처 비율 한 줄 (2026-11-30~: 상세정보 요청 중단). 상세정보가 다 있으면 안 보여 줌."""
+    src = a.get("detail_sources") or {}
+    total = sum(src.values())
+    if not total or src.get("own", 0) == total:
+        return ""
+    parts = [("own", "무신사 상세정보"), ("sibling", "같은 상품 다른 색에서"), ("none", "상품명·사진으로")]
+    pct = {k: round(100 * src.get(k, 0) / total) for k, _ in parts}
+    bar = "".join(f"<i class='s-{k}' style='width:{pct[k]}%'></i>" for k, _ in parts if pct[k])
+    legend = "".join(f"<span><i class='s-{k}'></i>{label} <b>{pct[k]}%</b></span>" for k, label in parts if pct[k])
+    return (f"<div class='srcbar' title='핏·소재·실측 같은 상품 정보를 어디서 가져왔는지 (오늘 랭킹 상품 기준)'>"
+            f"<span class='srcbar-t'>상품 정보 출처</span><span class='srcbar-b'>{bar}</span>"
+            f"<span class='srcbar-l'>{legend}</span></div>")
+
+
 def render(a: dict, dates: list[str] | None, base: str, root: str = "") -> str:
     """base = 이 페이지에서 같은 기간 폴더까지 경로, root = docs/ 까지 경로 (기간 전환 링크용)."""
     period = a.get("period", "daily")
     _, period_name, span, WORD["prev"], WORD["next"] = PERIODS[period]
     WORD["span"] = span
+    WORD["prev"] = a.get("prev_word") or WORD["prev"]
+    WORD["gap"] = WORD["prev"] != PERIODS[period][3]
     genders = list(a["genders"].items())
     pswitch = "".join(
         f'<a href="{root}{PERIOD_DIRS[k]}index.html" data-period="{k}"'
@@ -1023,7 +1071,9 @@ def render(a: dict, dates: list[str] | None, base: str, root: str = "") -> str:
         f'<button type="button" role="tab" data-t="{key}" aria-selected="{str(n == 0).lower()}">'
         f'<small>{n + 1}</small>{e(label)}</button>' for n, (key, label) in enumerate(PURPOSES))
     panels = "".join(gender_panels(i, name, g, a["has_yesterday"]) for i, (name, g) in enumerate(genders))
-    if period == "daily":
+    if WORD["gap"] and a["has_yesterday"]:
+        history_note = gap_note(a, period)
+    elif period == "daily":
         history_note = (f"최근 {a['history_days']}일 기록과 비교했어요." if a["history_days"]
                         else "첫 기록이라 어제·7일 비교는 기록이 쌓이면 표시돼요.")
     else:
@@ -1046,7 +1096,8 @@ def render(a: dict, dates: list[str] | None, base: str, root: str = "") -> str:
       <nav class="pswitch" aria-label="기간">{pswitch}</nav>
       <h1>무신사 의류 랭킹 트렌드 · {e(title)}</h1>
       <p>{e(SCOPE_TEXT.get(a.get('scope', 'category'), '').format(span=span))}</p>
-      <p class="note">{e(history_note)} 상품 상세정보(핏·소재·두께) 반영 {a['detail_coverage']:.0f}%</p>
+      <p class="note">{e(history_note)}</p>
+      {source_strip(a)}
     </div>
     {date_picker}
   </header>
@@ -1062,7 +1113,9 @@ def render(a: dict, dates: list[str] | None, base: str, root: str = "") -> str:
     남성·여성도 무신사 성별 랭킹 그대로예요.</p>
     <p>'인기 비중'은 순위가 높을수록 크게 반영한 비중이에요(의류 중 1위=1, 300위≈0). 속성을 파악한 상품끼리 비교해요.
     '전체 순위'는 신발·가방 등을 포함한 무신사 전체 랭킹 순위예요.</p>
-    <p>핏·두께는 판매자가 입력한 값, 소재는 상품정보제공고시의 겉감 주원료예요. 실루엣·원단은 상품명·상세 설명·실측 사이즈표로 분류해요.</p>
+    <p>핏·두께는 판매자가 입력한 값, 소재는 상품정보제공고시의 겉감 주원료예요. 실루엣·원단은 상품명·상세 설명·실측 사이즈표로 분류해요.
+    2026년 11월 18일부터 무신사가 상품 상세정보를 막아서, 그 뒤 처음 랭킹에 든 상품은 같은 상품의 다른 색 정보를 빌리거나
+    상품명·사진 판독으로 분류해요(아이템 종류·소재가 일부 다를 수 있어요). 11월 18~29일은 수집 기록이 없어요.</p>
     <p>보고 있는 화면의 주소를 복사하면 같은 성별·탭이 열려요.</p>
   </footer>
 </div>

@@ -17,11 +17,11 @@ import csv
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 import review_summary
-from classify_attributes import GROUP_LABELS, GROUPS, classify
+from classify_attributes import GROUP_LABELS, GROUPS, classify, sibling_detail
 from common import DETAILS_PATH, PERIODS, RISE_REASONS_PATH, TMP_DIR, history_path, today_kst
 
 MAX_RANK = 300  # musinsa_fetch.py와 같게
@@ -67,8 +67,13 @@ def build_products(rows: list[dict], details: dict) -> dict[str, list[dict]]:
         p["rank"] = int(r["rank"])  # 무신사 전체 랭킹 순위 (비의류 포함 순위)
         p["clothing_rank"] = int(r.get("clothing_rank") or r["rank"])  # 의류끼리 순위 1~300
         p["weight"] = (MAX_RANK + 1 - p["clothing_rank"]) / MAX_RANK
-        p.update(classify(r["product_name"], r["category_code"], r["category_name"], details.get(r["product_id"]),
-                          r["product_id"]))
+        detail = details.get(r["product_id"])
+        p["detail_source"] = "own" if detail else "none"
+        if detail is None:  # 2026-11-30~ 새 상품은 상세정보가 없음 → 색상만 다른 같은 상품 것을 빌림
+            detail = sibling_detail(r["brand"], r["product_name"], r["category_code"], details)
+            if detail:
+                p["detail_source"] = "sibling"
+        p.update(classify(r["product_name"], r["category_code"], r["category_name"], detail, r["product_id"]))
         out[gender].append(p)
     for products in out.values():
         products.sort(key=lambda x: (x["rank"], x["category_code"]))
@@ -108,6 +113,31 @@ def compare_date(date: str, period: str) -> str:
     first = d.replace(day=1)
     prev_last = first - timedelta(days=1)
     return prev_last.replace(day=min(d.day, prev_last.day)).strftime("%Y-%m-%d")
+
+
+COMPARE_FALLBACK_DAYS = {"daily": 21, "weekly": 21, "monthly": 45}
+
+
+def find_compare_date(date: str, period: str) -> str | None:
+    """실제로 비교할 기록 날짜. 원래 비교일(compare_date)이 있으면 그날, 수집이 비었으면(예: 2026-11-18~29 무신사 차단)
+    그 전 가장 가까운 기록 (COMPARE_FALLBACK_DAYS 안). 수집 방식이 다른 날은 건너뜀. 없으면 None."""
+    target = compare_date(date, period)
+    today_rows = load_day(date, period)
+    scope = data_scope(today_rows) if today_rows else None
+    d = datetime.strptime(target, "%Y-%m-%d")
+    for i in range(COMPARE_FALLBACK_DAYS[period] + 1):
+        day = (d - timedelta(days=i)).strftime("%Y-%m-%d")
+        rows = load_day(day, period)
+        if rows is not None and (scope is None or data_scope(rows) == scope):
+            return day
+    return None
+
+
+def compare_word(date: str, period: str, actual: str | None) -> str:
+    """비교 대상 이름: 원래 비교일이면 '어제'·'지난주'·'지난달', 공백 뒤 다른 날이면 '11/17'."""
+    if actual is None or actual == compare_date(date, period):
+        return PERIODS[period][3]
+    return f"{int(actual[5:7])}/{int(actual[8:])}"
 
 
 def analysis_path(date: str, period: str = "daily"):
@@ -284,6 +314,7 @@ def item_type_profiles(today: list[dict], yesterday: list[dict] | None) -> list[
             "price_low": q[0] if q else None,
             "price_high": q[1] if q else None,
             "best_rank": min(p["rank"] for p in items),
+            "guessed": sum(1 for p in items if p.get("detail_source") == "none"),  # 상품명·사진으로만 분류한 상품 수
             "groups": groups,
             "spec_changes": spec_changes(items, prev_by_type.get(item_type, [])),
             "top_products": [product_brief(p) for p in items[:6]],  # 디자인 참고 탭의 대표 사진
@@ -478,7 +509,8 @@ def analyze(date: str, period: str = "daily") -> dict:
     details = load_details()
     today = build_products(rows, details)
     scope = data_scope(rows)
-    yesterday_date = compare_date(date, period)
+    yesterday_date = find_compare_date(date, period) or compare_date(date, period)
+    prev_word = compare_word(date, period, yesterday_date)
     yesterday, history = None, []
     # 일간만 최근 7일 평균과도 비교. 주간·월간은 지난주·지난달 한 번과만 비교
     for d in previous_dates(date, TREND_WINDOW_DAYS) if period == "daily" else [yesterday_date]:
@@ -490,11 +522,15 @@ def analyze(date: str, period: str = "daily") -> dict:
             history.append(products)
         if d == yesterday_date:
             yesterday = products  # 비교는 정확히 그 날 기록이 있을 때만
+    if yesterday is None and yesterday_date != compare_date(date, period):
+        prev = load_day(yesterday_date, period)  # 수집 공백 → 그 전 가장 가까운 기록과 비교 (7일 평균에는 안 넣음)
+        if prev is not None:
+            yesterday = build_products(prev, details)
 
     ids = {r["product_id"] for r in rows}
     reviews = review_summary.load_summaries()
     genders = {g: analyze_gender(today[g], yesterday[g] if yesterday else None, [h[g] for h in history], date,
-                                 reviews, PERIODS[period][3], FRESH_DAYS[period])
+                                 reviews, prev_word, FRESH_DAYS[period])
                for g in GENDERS.values()}
     # 순위가 크게 오른 상품의 원인 (Claude가 조사해 rise_reasons.py로 저장한 것. 아직 없으면 비워 둠)
     reasons = json.loads(RISE_REASONS_PATH.read_text(encoding="utf-8")) if RISE_REASONS_PATH.exists() else {}
@@ -509,7 +545,10 @@ def analyze(date: str, period: str = "daily") -> dict:
         "scope": scope,
         "history_days": len(history),
         "has_yesterday": yesterday is not None,
+        "prev_word": prev_word,  # '어제' 또는 공백 뒤 비교일 '11/17'
+        "compare_gap_days": (datetime.strptime(date, "%Y-%m-%d") - datetime.strptime(yesterday_date, "%Y-%m-%d")).days,
         "detail_coverage": round(100 * sum(1 for i in ids if i in details) / max(1, len(ids)), 1),
+        "detail_sources": dict(Counter(p["detail_source"] for ps in today.values() for p in ps)),
         "genders": genders,
     }
 

@@ -73,6 +73,58 @@ def _item_type(name: str, category_code: str, category_name: str) -> str:
     return OTHER_TYPE.get(category_code, f"기타 {category_name}")
 
 
+SIBLING_MIN_RATIO = 0.85  # 이름 일치도. 0.85 이상이면 색상·품번만 다른 같은 상품으로 봄 (2026-11-30 확인)
+
+
+def norm_name(name: str) -> str:
+    """색상·괄호·품번을 뺀 상품 이름 ('울 발마칸 코트 [헤더 그레이]' → '울 발마칸 코트')."""
+    s = (name or "").lower()
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)|【[^】]*】", " ", s)
+    for _, pattern in load_rules()["color"]:
+        s = pattern.sub(" ", s)
+    s = re.sub(r"\b[a-z]*\d[\w-]*\b", " ", s)  # 품번·숫자
+    s = re.sub(r"[^\w가-힣]+", " ", s)
+    return " ".join(s.split())
+
+
+@lru_cache(maxsize=1)
+def _sibling_index() -> dict:
+    """{브랜드: [(정리한 이름, 상품번호, 대분류 코드)]} — 상세정보가 있는 상품만 (지난 랭킹 CSV 전부에서)."""
+    import csv
+    from common import DETAILS_PATH, ROOT
+    details = json.loads(DETAILS_PATH.read_text(encoding="utf-8")) if DETAILS_PATH.exists() else {}
+    index: dict[str, list] = {}
+    seen = set()
+    for path in sorted((ROOT / "data").glob("history*/*.csv")):
+        with open(path, encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                pid = r.get("product_id", "")
+                d = details.get(pid)
+                if pid in seen or not d or d.get("missing"):
+                    continue
+                seen.add(pid)
+                index.setdefault(r.get("brand", ""), []).append(
+                    (norm_name(r.get("product_name", "")), pid, d.get("category1_code", "")))
+    return index
+
+
+def sibling_detail(brand: str, product_name: str, category_code: str, details: dict) -> dict | None:
+    """상세정보가 없는 새 상품(2026-11-30부터 상세정보 요청 중단)에 같은 브랜드의 '색상만 다른 같은 상품'
+    상세정보를 빌려 준다 (공식 소분류·판매자 입력 핏·소재·실측). 없으면 None. 빌린 건 'sibling_of'로 표시."""
+    import difflib
+    name = norm_name(product_name)
+    if not name:
+        return None
+    best = None
+    for other, pid, code in _sibling_index().get(brand, []):
+        if code != category_code or pid not in details:
+            continue
+        ratio = 1.0 if other == name else difflib.SequenceMatcher(None, name, other).ratio()
+        if ratio >= SIBLING_MIN_RATIO and (best is None or ratio > best[0]):
+            best = (ratio, pid)
+    return {**details[best[1]], "sibling_of": best[1]} if best else None
+
+
 def keywords(text: str, group: str) -> list[str]:
     """겹치는 매칭은 긴 쪽이 이김 ('크림화이트'는 화이트가 아니라 아이보리/크림)."""
     hits = []

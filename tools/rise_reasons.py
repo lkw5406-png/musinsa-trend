@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from analyze_trends import GENDERS, analyze, compare_date, image_date, load_day
+from analyze_trends import GENDERS, analyze, compare_date, find_compare_date, image_date, load_day
 from common import PERIODS, RISE_REASONS_PATH as REASONS_PATH, TMP_DIR, today_kst
 
 QUEUE_PATH = TMP_DIR / "rise_queue.json"
@@ -68,7 +68,7 @@ def report_periods(date: str) -> list[str]:
 def movers(date: str, period: str) -> list[dict]:
     """리포트에 나오는 '순위가 크게 오른 상품'(성별마다 최대 10개) + 데이터 단서."""
     result = analyze(date, period)
-    prev_rows = load_day(compare_date(date, period), period) or []
+    prev_rows = load_day(find_compare_date(date, period) or compare_date(date, period), period) or []
     prev = {(r["gender_filter"], r["product_id"]): r for r in prev_rows}
     today = {(r["gender_filter"], r["product_id"]): r for r in load_day(date, period) or []}
     code = {v: k for k, v in GENDERS.items()}
