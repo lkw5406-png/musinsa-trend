@@ -36,6 +36,9 @@ SIZE_URL = DETAIL_URL + "/actual-size"
 ESSENTIAL_URL = DETAIL_URL + "/essential"
 COLOR_OPTION_NAMES = {"c", "color", "colour", "컬러", "색상", "색깔", "칼라"}
 REQUEST_INTERVAL_SEC = 2
+# 2026-11-30 사장님 결정: 상세 API·상품 페이지가 모두 403으로 막혀(GitHub은 첫 요청부터, PC는 약 30번 뒤)
+# 상세정보 요청을 멈추고 랭킹 주소만으로 저장. 무신사 차단이 풀리면 True로 바꾸면 빠진 상품을 자동으로 채움.
+DETAIL_REQUESTS_ENABLED = False
 SAVE_EVERY = 25
 DESC_CHARS = 1500
 CLOTHING_CODES = {"001", "002", "003", "100"}  # 상의, 아우터, 바지, 원피스/스커트 (스포츠/레저 017 등은 제외)
@@ -275,6 +278,8 @@ def _touch_lock() -> None:
 
 def ensure_details(product_ids: list[str], details: dict, date: str) -> int:
     """아직 없는 상품만 상세정보를 받아 details에 채운다 (랭킹 수집 중 의류 판별용). 받은 개수를 돌려준다."""
+    if not DETAIL_REQUESTS_ENABLED:
+        return 0
     done = 0
     for pid in product_ids:
         if pid in details:
@@ -291,6 +296,9 @@ def ensure_details(product_ids: list[str], details: dict, date: str) -> int:
 
 def update_details(date: str, limit: int | None = None, period: str = "daily") -> int:
     """해당 날짜 랭킹에서 상세정보가 없는 상품만 가져온다. 새로 가져온 개수를 돌려준다."""
+    if not DETAIL_REQUESTS_ENABLED:
+        print("상세정보 요청 중단 중 (2026-11-30~, 무신사 403) — 건너뜀")
+        return 0
     if _another_run_active():
         print("다른 상세정보 수집이 이미 돌고 있어서 이번엔 건너뜀 (잠금: .tmp/product_details.lock)")
         return 0

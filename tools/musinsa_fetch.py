@@ -7,6 +7,9 @@
 
 - 전체 랭킹에는 상품의 카테고리 표시가 없어(모두 '000') 상품 상세정보로 의류인지 판별한다.
   한 번 본 상품은 data/product_details.json에 남아 다시 요청하지 않는다.
+- 2026-11-30부터 상세정보 요청 중단(무신사가 상세 API·상품 페이지를 403으로 막음, product_details.DETAIL_REQUESTS_ENABLED).
+  처음 보는 상품은 같은 랭킹 주소의 카테고리별 랭킹(상의 001·아우터 002·바지 003·원피스/스커트 100)에
+  나오면 그 카테고리 의류로, 어디에도 없으면 의류 아님으로 본다 (랭킹 주소만 씀, 사장님 결정).
 - 봇 위장 없음: 정직한 User-Agent, 요청 사이 고정 간격.
 - 무신사가 차단(403/429)하면 재시도하지 않고 BlockedError로 멈춘다.
 
@@ -28,6 +31,7 @@ REQUEST_INTERVAL_SEC = 4
 CLOTHING_TARGET = 300  # 성별마다 의류 300개 (2026-09-25 사장님 결정: 전체 랭킹에서 의류만 300개 채우기)
 MAX_PAGES = 12         # 1페이지 ≈ 100위. 의류 300개가 안 차도 1,200위 근처에서 멈추는 안전장치
 MIN_CLOTHING = 200     # 이보다 적게 모이면 구조 변경을 의심하고 멈춤
+CATEGORY_PAGES = 4     # 카테고리별 랭킹은 4페이지(≈400위)까지 — 전체 랭킹 600~700위 안의 의류를 덮는 깊이
 
 # 섹션/옵션은 랭킹 화면 설정(pans/ranking?subPan=product)에서 확인함 (2026-09-24)
 SECTION = "199"      # 전체 랭킹 (201=급상승, 200=NEW는 쓰지 않음)
@@ -42,13 +46,13 @@ CSV_COLUMNS = [
 ]
 
 
-def build_url(gender: str, page: int, last_rank: int, period: str = "daily") -> str:
+def build_url(gender: str, page: int, last_rank: int, period: str = "daily", category: str = CATEGORY) -> str:
     params = {
         "storeCode": "musinsa",
         "gf": gender,
         "ageBand": "AGE_BAND_ALL",
         "period": PERIODS[period][0],
-        "categoryCode": CATEGORY,
+        "categoryCode": category,
         "contentsId": "",
     }
     if page > 1:
@@ -113,8 +117,31 @@ def record_update(period: str, date: str, gender: str, when: str | None) -> None
     UPDATES_PATH.write_text(json.dumps(log, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
 
 
+def fetch_category_map(gender: str, period: str) -> dict[str, str]:
+    """카테고리별 랭킹(상의·아우터·바지·원피스/스커트)에 나온 상품번호 → 대분류 코드."""
+    found: dict[str, str] = {}
+    for code in CLOTHING_CATEGORIES:
+        last_rank = 0
+        for page in range(1, CATEGORY_PAGES + 1):
+            data = get_json(build_url(gender, page, last_rank, period, category=code))
+            time.sleep(REQUEST_INTERVAL_SEC)
+            products = parse_products(data)
+            if not products:
+                break
+            for p in products:
+                found.setdefault(p["product_id"], code)
+            new_last = max(p["rank"] for p in products)
+            if new_last <= last_rank:
+                break
+            last_rank = new_last
+    print(f"  {GENDERS[gender]} 카테고리별 랭킹: 의류 {len(found)}개 확인 (처음 보는 상품 판별용)", flush=True)
+    return found
+
+
 def fetch_gender(gender: str, date: str, details: dict, period: str = "daily") -> list[dict]:
     """전체 랭킹을 한 페이지씩 받아, 의류가 CLOTHING_TARGET개 모일 때까지 내려간다."""
+    category_map: dict[str, str] | None = None  # 처음 보는 상품이 나올 때만 받음
+    unknown = 0
     rows: list[dict] = []
     seen_ranks: set[int] = set()
     last_rank = 0
@@ -132,15 +159,25 @@ def fetch_gender(gender: str, date: str, details: dict, period: str = "daily") -
         new = product_details.ensure_details([p["product_id"] for p in products], details, date)
         for p in products:
             detail = details.get(p["product_id"])
-            if not product_details.is_clothing(detail):
-                continue
-            code = product_details.category1(detail)
+            if detail is not None:
+                if not product_details.is_clothing(detail):
+                    continue
+                code = product_details.category1(detail)
+            else:  # 상세정보 없는 새 상품 → 카테고리별 랭킹으로 판별
+                if category_map is None:
+                    category_map = fetch_category_map(gender, period)
+                code = category_map.get(p["product_id"])
+                if not code:
+                    unknown += 1
+                    continue
             rows.append({"date": date, "period": PERIODS[period][0], "gender_filter": gender,
                          "clothing_rank": len(rows) + 1, "category_code": code,
                          "category_name": CLOTHING_CATEGORIES[code], **p})
             if len(rows) >= CLOTHING_TARGET:
                 break
         print(f"  {GENDERS[gender]} {page}페이지(~{max(seen_ranks)}위): 의류 {len(rows)}개 (새 상세정보 {new}개)", flush=True)
+        if unknown:
+            print(f"    (상세정보도 없고 카테고리별 랭킹에도 없어 의류 아님으로 본 상품 누적 {unknown}개)", flush=True)
         if len(rows) >= CLOTHING_TARGET:
             break
         new_last = max(p["rank"] for p in products)
