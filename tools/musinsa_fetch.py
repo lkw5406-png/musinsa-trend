@@ -178,6 +178,12 @@ def fetch_gender(gender: str, date: str, details: dict, period: str = "daily") -
     for page in range(1, MAX_PAGES + 1):
         data = get_json(build_url(gender, page, last_rank, period))
         time.sleep(REQUEST_INTERVAL_SEC)
+        if page > 1 and not parse_products(data):
+            # 2026-12-03: 주간 남성 2페이지가 한 번 빈 응답으로 와서 의류 64개에서 멈춤(바로 다시 받으면 정상) → 30초 뒤 한 번만 다시
+            print(f"  {GENDERS[gender]} {page}페이지가 비어 있음 — 30초 뒤 한 번 더", flush=True)
+            time.sleep(30)
+            data = get_json(build_url(gender, page, last_rank, period))
+            time.sleep(REQUEST_INTERVAL_SEC)
         if page == 1:
             record_update(period, date, gender, updated_at(data))
         products = [p for p in parse_products(data) if p["rank"] not in seen_ranks]
