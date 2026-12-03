@@ -45,6 +45,13 @@ def collect_missing(date: str, only_missing: bool) -> tuple[list[str], list[str]
     for period in PERIODS:
         if only_missing and history_path(date, period).exists():
             continue
+        shown = musinsa_fetch.ranking_date(period)
+        if shown and shown != date:
+            # 무신사에 떠 있는 랭킹이 다른 날짜 것 (갱신 전·늦은 실행) → 엉뚱한 날짜로 저장하지 않음
+            print(f"랭킹 수집 ({PERIODS[period][1]}): 지금 랭킹은 {shown} 자라 {date}로 저장하지 않음 — 건너뜀", flush=True)
+            if shown < date:
+                failed.append(period)
+            continue
         print(f"랭킹 수집 ({PERIODS[period][1]} · {PERIODS[period][2]})", flush=True)
         try:
             rows = musinsa_fetch.collect(date, period)
@@ -82,7 +89,11 @@ def run(date: str, skip_fetch: bool, only_missing: bool, extra_reports: list[str
         product_details.update_details(date, period=period)
     periods = [p for p in report_periods(date, extra_reports) if p in collected]
     print("2-2/4 후기 요약 (리포트 만드는 기간의 카테고리별 인기 TOP 50, 7일에 한 번)")
-    review_summary.update_summaries(date, periods=tuple(periods))
+    try:
+        review_summary.update_summaries(date, periods=tuple(periods))
+    except BlockedError as exc:
+        # 2026-12-01~ 후기 주소(goods.musinsa.com)도 403 → 받은 만큼 저장하고 리포트는 계속 (예전 후기 요약은 그대로 씀)
+        print(f"후기 요약 건너뜀 — {exc}", flush=True)
     print("3/4 분석 · 4/4 리포트:", ", ".join(PERIODS[p][1] for p in periods))
     for period in periods:
         build_period(date, period)
@@ -91,7 +102,7 @@ def run(date: str, skip_fetch: bool, only_missing: bool, extra_reports: list[str
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--date", default=today_kst())
+    parser.add_argument("--date", help="없으면 무신사에 지금 떠 있는 일간 랭킹의 날짜 (실행한 날짜가 아님)")
     parser.add_argument("--skip-fetch", action="store_true")
     parser.add_argument("--only-missing", action="store_true")
     parser.add_argument("--report", choices=list(PERIODS), action="append", default=[])
@@ -99,6 +110,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if not args.date:
+            args.date = (None if args.skip_fetch else musinsa_fetch.ranking_date("daily")) or today_kst()
         failed = run(args.date, args.skip_fetch, args.only_missing, args.report)
         if failed:
             raise RuntimeError("랭킹 수집 실패: " + ", ".join(PERIODS[p][1] for p in failed)

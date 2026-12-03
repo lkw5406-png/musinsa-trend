@@ -43,7 +43,25 @@ CSV_COLUMNS = [
     "date", "period", "gender_filter", "rank", "clothing_rank", "category_code", "category_name",
     "product_id", "brand", "product_name", "final_price", "original_price",
     "discount_rate", "sales_label", "viewers", "flag", "sold_out", "image_url", "product_url",
+    "review_count", "review_score",  # 2026-12-03~: 랭킹 응답 안의 후기 수·만족도(100점) (후기 주소가 403이라)
 ]
+
+
+def _find_key(o, key: str):
+    """item 안 어딘가(이벤트 기록 등)에 있는 값 하나 찾기."""
+    if isinstance(o, dict):
+        if key in o:
+            return o[key]
+        for v in o.values():
+            found = _find_key(v, key)
+            if found is not None:
+                return found
+    elif isinstance(o, list):
+        for v in o:
+            found = _find_key(v, key)
+            if found is not None:
+                return found
+    return None
 
 
 def build_url(gender: str, page: int, last_rank: int, period: str = "daily", category: str = CATEGORY) -> str:
@@ -89,8 +107,20 @@ def parse_products(data: dict) -> list[dict]:
                 "sold_out": info.get("isSoldOut", False),
                 "image_url": image.get("url", ""),
                 "product_url": (item.get("onClick") or {}).get("url", ""),
+                "review_count": _find_key(item, "reviewCount") or "",
+                "review_score": _find_key(item, "reviewScore") or "",
             })
     return products
+
+
+def ranking_date(period: str = "daily") -> str | None:
+    """지금 무신사에 떠 있는 랭킹이 며칠 자 랭킹인지 (갱신 시각의 날짜, 한국시간). 모르면 None.
+    2026-12-03: GitHub 예약 실행이 최대 20시간 늦게 돌아(06시 실행이 다음 날 01:36에 돎) 실행한 날짜로 저장하면
+    전날 랭킹이 오늘 날짜로 들어갔음 → 파일 날짜는 실행 날짜가 아니라 이 갱신 날짜로 붙인다."""
+    data = get_json(build_url("M", 1, 0, period))
+    time.sleep(REQUEST_INTERVAL_SEC)
+    when = updated_at(data)
+    return when[:10] if when else None
 
 
 def updated_at(data: dict) -> str | None:
