@@ -188,6 +188,7 @@ section.card h3 { font-size: 19px; line-height: 1.4; margin: 0 0 10px; }
 .topcard .name { font-size: 14px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .topcard .meta { color: var(--ink-2); }
 .topcard .price { font-weight: 700; font-size: 14px; }
+.topcard .rs { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 /* 순위가 오른 이유 (시장 동향) */
 tr.has-why td { border-bottom: 0; }
 tr.why-row td { padding-top: 10px; padding-bottom: 18px; }
@@ -617,7 +618,7 @@ def top10_section(idx: int, cats: list[dict]) -> str:
                 f"<img src='{e(p['image_url'])}' alt='' loading='lazy' referrerpolicy='no-referrer'>"
                 f"<div class='body'><span class='brand'>{e(p['brand'])}</span>"
                 f"<span class='name'>{e(p['product_name'])}</span>"
-                f"<span class='price'>{won(p['final_price'])}</span>"
+                f"<span class='price'>{won(p['final_price'])}</span>{review_stat(p)}"
                 f"<span class='meta'>{e(p['item_type'])} · 전체 {p['rank']}위</span></div></a>"
                 f"{review_html(p.get('review'))}</div>")
         hidden = "hidden" if i else ""
@@ -625,6 +626,16 @@ def top10_section(idx: int, cats: list[dict]) -> str:
                 f"더보기 · {TOP_VISIBLE + 1}~{min(total, MORE_STEP)}위</button>") if total > TOP_VISIBLE else ""
         panels.append(f"<div class='seg-panel' id='{pid}' {hidden}><div class='topgrid'>{''.join(cards)}</div>{more}</div>")
     return f"<div><div class='seg' role='tablist'>{''.join(btns)}</div>{''.join(panels)}</div>"
+
+
+def review_stat(p: dict) -> str:
+    """인기 TOP 카드의 만족도 별점·후기 수 ('★4.8 · 후기 709'). 무신사 만족도(100점)를 5점으로 바꿔 보여 줌.
+    2026-12-07 사장님 결정으로 다시 넣음(9/25엔 후기 수를 뺐었음) — 후기 주소가 막혀 랭킹 응답의 숫자를 씀."""
+    count, score = p.get("review_count"), p.get("review_score")
+    if not count:
+        return ""
+    star = f"★{score / 20:.1f} · " if score else ""
+    return f"<span class='rs' title='무신사 만족도 {score or '-'}점(100점 만점) · 후기 {count:,}개'>{star}후기 {count:,}</span>"
 
 
 def review_html(r: dict | None) -> str:

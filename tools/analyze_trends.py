@@ -65,6 +65,9 @@ def build_products(rows: list[dict], details: dict) -> dict[str, list[dict]]:
                                "final_price", "original_price", "discount_rate", "sales_label",
                                "image_url", "product_url")}
         p["rank"] = int(r["rank"])  # 무신사 전체 랭킹 순위 (비의류 포함 순위)
+        # 후기 수·만족도(100점) — 2026-12-03부터 랭킹 응답에서 저장 (그 전 CSV엔 없음)
+        p["review_count"] = int(r["review_count"]) if str(r.get("review_count") or "").isdigit() else None
+        p["review_score"] = int(r["review_score"]) if str(r.get("review_score") or "").isdigit() else None
         p["clothing_rank"] = int(r.get("clothing_rank") or r["rank"])  # 의류끼리 순위 1~300
         p["weight"] = (MAX_RANK + 1 - p["clothing_rank"]) / MAX_RANK
         detail = details.get(r["product_id"])
@@ -157,7 +160,7 @@ def image_date(url: str) -> str | None:
 def product_brief(p: dict) -> dict:
     return {k: p[k] for k in ("product_id", "brand", "product_name", "category_name", "item_type", "rank",
                               "clothing_rank", "final_price", "discount_rate", "sales_label", "image_url",
-                              "product_url")} | {
+                              "product_url", "review_count", "review_score")} | {
         "attrs": [a for g in ("fit", "silhouette", "fiber") for a in attr_values(p, g)]
                  + attr_values(p, "color")[:3]}  # 여러 색 상품은 카드가 길어지지 않게 3색까지
 
